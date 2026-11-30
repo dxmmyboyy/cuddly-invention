@@ -1,0 +1,116 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Find project folder
+        run: |
+          FOUND=$(find . -name project.godot -not -path "./.git/*" | head -n 1)
+          if [ -z "$FOUND" ]; then echo "project.godot not found!"; exit 1; fi
+          PROJ=$(cd "$(dirname "$FOUND")" && pwd)
+          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
+          echo "Project: $PROJ"
+          ls -la "$PROJ"
+
+      - name: Export preset (if missing)
+        run: |
+          cd "$PROJ"
+          if [ ! -f export_presets.cfg ]; then
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="build/*, *.md"
+          export_path="build/bilyard-debug.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="0.1.0"
+          package/unique_name="com.chaosgame.bilyard"
+          package/name="Бильярд"
+          package/signed=true
+          screen/immersive_mode=true
+          permissions/vibrate=true
+          EOF
+          echo "export_presets.cfg created"
+          fi
+          cat export_presets.cfg
+
+      - name: Download Godot + export templates
+        run: |
+          cd "$RUNNER_TEMP"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mv templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+      - name: Debug keystore
+        run: |
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Export APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ runner.temp }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$ANDROID_HOME  JAVA_HOME=$JAVA_HOME"
+          rm -f "$HOME"/.config/godot/editor_settings-*.tres
+          cd "$PROJ"
+          mkdir -p build .godot/editor .godot/imported
+          touch build/.gdignore
+          # первый запуск редактора: импорт проекта и создание настроек
+          timeout 300 "$RUNNER_TEMP/godot" --headless --editor --quit --path . || true
+          "$RUNNER_TEMP/godot" --headless --path . --export-debug "Android" "$PROJ/build/bilyard-debug.apk"
+          ls -la build
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp build/*.apk "$GITHUB_WORKSPACE/out/"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bilyard-apk
+          path: out/*.apk
+          if-no-files-found: error
